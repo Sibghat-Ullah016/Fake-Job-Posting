@@ -2,3 +2,5 @@ torch
 skorch
 pandas
 scikit-learn
+pycm
+numpy

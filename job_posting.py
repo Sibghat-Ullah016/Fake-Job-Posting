@@ -24,7 +24,7 @@ class JobPosting:
 		self.requirement = requirement if isinstance(requirement, str) else ""
 		self.benefit = benefit if isinstance(benefit, str) else ""
 		self.telecommuting = telecommuting if isinstance(telecommuting, str) else ""
-		self.has_company_logo = has_company_logo if str(isinstance(has_company_logo, int)) else ""
+		self.has_company_logo = has_company_logo if isinstance(has_company_logo, str) else ""
 		self.has_question = has_question if isinstance(has_question, str) else ""
 		self.employment_type = employment_type if isinstance(employment_type, str) else ""
 		self.required_experience = required_experience if isinstance(required_experience, str) else ""
@@ -36,7 +36,7 @@ class JobPosting:
 	def get_data_list(self):
 		return [*self.title, *self.location, *self.department, *self.salary_range, *self.company_profile,
 				*self.description, *self.requirement, *self.benefit, self.telecommuting, self.has_company_logo,
-				self.has_company_logo, self.has_question, *self.employment_type, *self.required_experience,
+				self.has_question, *self.employment_type, *self.required_experience,
 				*self.required_education, *self.industry, *self.function]
 
 	def get_target_list(self):
@@ -61,60 +61,65 @@ class JobPostingsDataset(torch.utils.data.Dataset):
 		return len(self.job_postings_list)
 
 	def prepare_all_text_vectorizers(self):
-		self.title_vectorizer = TfidfVectorizer(max_features=MEDIUM_TEXT_VECTOR_SIZE)
-		all_titles_list = [self.preprocess_text(job_posting.title) for job_posting in self.job_postings_list]
+		self.title_vectorizer = TfidfVectorizer(max_features=MEDIUM_TEXT_VECTOR_SIZE, preprocessor=JobPostingsDataset.preprocess_text)
+		all_titles_list = [job_posting.title for job_posting in self.job_postings_list]
 		self.title_vectorizer.fit_transform(all_titles_list)
 		
-		self.location_vectorizer = TfidfVectorizer(max_features=MEDIUM_TEXT_VECTOR_SIZE)
-		all_locations_list = [self.preprocess_text(job_posting.location) for job_posting in self.job_postings_list]
+		self.location_vectorizer = TfidfVectorizer(max_features=MEDIUM_TEXT_VECTOR_SIZE, preprocessor=JobPostingsDataset.preprocess_text)
+		all_locations_list = [job_posting.location for job_posting in self.job_postings_list]
 		self.location_vectorizer.fit_transform(all_locations_list)
 		
-		self.department_vectorizer = TfidfVectorizer(max_features=SMALL_TEXT_VECTOR_SIZE)
-		all_departments_list = [self.preprocess_text(job_posting.department) for job_posting in self.job_postings_list]
+		self.department_vectorizer = TfidfVectorizer(max_features=SMALL_TEXT_VECTOR_SIZE, preprocessor=JobPostingsDataset.preprocess_text)
+		all_departments_list = [job_posting.department for job_posting in self.job_postings_list]
 		self.department_vectorizer.fit_transform(all_departments_list)
 
-		self.company_profile_vectorizer = TfidfVectorizer(max_features=LARGE_TEXT_VECTOR_SIZE)
-		all_company_profiles_list = [self.preprocess_text(job_posting.company_profile) for job_posting in self.job_postings_list]
+		self.company_profile_vectorizer = TfidfVectorizer(max_features=LARGE_TEXT_VECTOR_SIZE, preprocessor=JobPostingsDataset.preprocess_text)
+		all_company_profiles_list = [job_posting.company_profile for job_posting in self.job_postings_list]
 		self.company_profile_vectorizer.fit_transform(all_company_profiles_list)
 
-		self.description_vectorizer = TfidfVectorizer(max_features=LARGE_TEXT_VECTOR_SIZE)
-		all_descriptions_list = [self.preprocess_text(job_posting.description) for job_posting in self.job_postings_list]
+		self.description_vectorizer = TfidfVectorizer(max_features=LARGE_TEXT_VECTOR_SIZE, preprocessor=JobPostingsDataset.preprocess_text)
+		all_descriptions_list = [job_posting.description for job_posting in self.job_postings_list]
 		self.description_vectorizer.fit_transform(all_descriptions_list)
 
-		self.requirement_vectorizer = TfidfVectorizer(max_features=LARGE_TEXT_VECTOR_SIZE)
-		all_requirements_list = [self.preprocess_text(job_posting.requirement) for job_posting in self.job_postings_list]
+		self.requirement_vectorizer = TfidfVectorizer(max_features=LARGE_TEXT_VECTOR_SIZE, preprocessor=JobPostingsDataset.preprocess_text)
+		all_requirements_list = [job_posting.requirement for job_posting in self.job_postings_list]
 		self.requirement_vectorizer.fit_transform(all_requirements_list)
 
-		self.benefit_vectorizer = TfidfVectorizer(max_features=LARGE_TEXT_VECTOR_SIZE)
-		all_benefits_list = [self.preprocess_text(job_posting.benefit) for job_posting in self.job_postings_list]
+		self.benefit_vectorizer = TfidfVectorizer(max_features=LARGE_TEXT_VECTOR_SIZE, preprocessor=JobPostingsDataset.preprocess_text)
+		all_benefits_list = [job_posting.benefit for job_posting in self.job_postings_list]
 		self.benefit_vectorizer.fit_transform(all_benefits_list)
 
-		self.employment_type_vectorizer = TfidfVectorizer(max_features=SMALL_TEXT_VECTOR_SIZE)
-		all_employment_types_list = [self.preprocess_text(job_posting.employment_type) for job_posting in self.job_postings_list]
+		self.employment_type_vectorizer = TfidfVectorizer(max_features=SMALL_TEXT_VECTOR_SIZE, preprocessor=JobPostingsDataset.preprocess_text)
+		all_employment_types_list = [job_posting.employment_type for job_posting in self.job_postings_list]
 		self.employment_type_vectorizer.fit_transform(all_employment_types_list)
 
-		self.required_experience_vectorizer = TfidfVectorizer(max_features=SMALL_TEXT_VECTOR_SIZE)
-		all_required_experiences_list = [self.preprocess_text(job_posting.required_experience) for job_posting in self.job_postings_list]
+		self.required_experience_vectorizer = TfidfVectorizer(max_features=SMALL_TEXT_VECTOR_SIZE, preprocessor=JobPostingsDataset.preprocess_text)
+		all_required_experiences_list = [job_posting.required_experience for job_posting in self.job_postings_list]
 		self.required_experience_vectorizer.fit_transform(all_required_experiences_list)
 
-		self.required_education_vectorizer = TfidfVectorizer(max_features=SMALL_TEXT_VECTOR_SIZE)
-		all_required_educations_list = [self.preprocess_text(job_posting.required_education) for job_posting in self.job_postings_list]
+		self.required_education_vectorizer = TfidfVectorizer(max_features=SMALL_TEXT_VECTOR_SIZE, preprocessor=JobPostingsDataset.preprocess_text)
+		all_required_educations_list = [job_posting.required_education for job_posting in self.job_postings_list]
 		self.required_education_vectorizer.fit_transform(all_required_educations_list)
 
-		self.industry_vectorizer = TfidfVectorizer(max_features=MEDIUM_TEXT_VECTOR_SIZE)
-		all_industries_list = [self.preprocess_text(job_posting.industry) for job_posting in self.job_postings_list]
+		self.industry_vectorizer = TfidfVectorizer(max_features=MEDIUM_TEXT_VECTOR_SIZE, preprocessor=JobPostingsDataset.preprocess_text)
+		all_industries_list = [job_posting.industry for job_posting in self.job_postings_list]
 		self.industry_vectorizer.fit_transform(all_industries_list)
 
-		self.function_vectorizer = TfidfVectorizer(max_features=MEDIUM_TEXT_VECTOR_SIZE)
-		all_functions_list = [self.preprocess_text(job_posting.function) for job_posting in self.job_postings_list]
+		self.function_vectorizer = TfidfVectorizer(max_features=MEDIUM_TEXT_VECTOR_SIZE, preprocessor=JobPostingsDataset.preprocess_text)
+		all_functions_list = [job_posting.function for job_posting in self.job_postings_list]
 		self.function_vectorizer.fit_transform(all_functions_list)
 
 	@staticmethod
 	def preprocess_text(text):
-		text = re.sub("<[^>]*>", "", text)
-		symbols = re.findall("(?::|;|=)(?:-)?(?:\)|\(|D|P)", text)
-		text = (re.sub("[\W]+", " ", text.lower()) + " ".join(symbols).replace("-", ""))
+		text = re.sub(r"<[^>]*>", "", text)
+		symbols = re.findall(r"(?::|;|=)(?:-)?(?:\)|\(|D|P)", text)
+		text = (re.sub(r"[\W]+", " ", text.lower()) + " ".join(symbols).replace("-", ""))
 		return text
+
+	@staticmethod
+	def _safe_int(value):
+		s = value.strip() if isinstance(value, str) else ""
+		return int(s) if s.isdigit() else 0
 
 	def __getitem__(self, index):
 		if index in self.vectorized_job_postings_dict:
@@ -140,9 +145,9 @@ class JobPostingsDataset(torch.utils.data.Dataset):
 					vectorized_job_posting.salary_range = (0, 0)
 			else:
 				vectorized_job_posting.salary_range = (0, 0)
-			vectorized_job_posting.telecommuting = int(vectorized_job_posting.telecommuting)
-			vectorized_job_posting.has_company_logo = int(vectorized_job_posting.has_company_logo)
-			vectorized_job_posting.has_question = int(vectorized_job_posting.has_question)
+			vectorized_job_posting.telecommuting = self._safe_int(vectorized_job_posting.telecommuting)
+			vectorized_job_posting.has_company_logo = self._safe_int(vectorized_job_posting.has_company_logo)
+			vectorized_job_posting.has_question = self._safe_int(vectorized_job_posting.has_question)
 			vectorized_job_posting.fraudulent = int(vectorized_job_posting.fraudulent)
 			self.vectorized_job_postings_dict[index] = vectorized_job_posting
 			return self.vectorized_job_postings_dict[index]

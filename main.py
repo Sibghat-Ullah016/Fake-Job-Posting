@@ -16,7 +16,7 @@ LEARNING_RATE = 0.0001
 BATCH_SIZE = 32
 KFOLD_PARTITIONS_COUNT = 5
 FAKE_TO_REAL_RATIO = 1.0/20.0
-TRAINING_PARALLEL_JOBS_COUNT = -1 # -1 means maximum
+TRAINING_PARALLEL_JOBS_COUNT = 2 
 
 
 def prepare_dataset():
@@ -46,15 +46,11 @@ def read_job_postings_data_from_csv(csv_filename=CSV_FILENAME, csv_file_delimite
 
 def initialize_network():
 	global device
-	global model
 	global optimizer
 	global criterion
 	device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
-	model = network.Network().to(device)
 	criterion = torch.nn.BCEWithLogitsLoss
 	optimizer = torch.optim.Adam
-	for m in model._modules:
-		network.normal_init(model._modules[m], 0, 1)
 
 
 def print_confusion_matrix(actual_labels, predicted_labels):
@@ -70,7 +66,8 @@ if __name__ == "__main__":
 	print("Preparing dataset")
 	prepare_dataset()
 	print("Creating classifier")
-	classifier = NeuralNetClassifier(network.Network, max_epochs=EPOCHS_COUNT, lr=LEARNING_RATE,
+	classifier = NeuralNetClassifier(network.Network, module__input_size=all_job_posting_data.shape[1],
+									 max_epochs=EPOCHS_COUNT, lr=LEARNING_RATE,
 									 train_split=None, criterion=criterion, optimizer=optimizer,
 									 batch_size=BATCH_SIZE, criterion__pos_weight=torch.tensor([FAKE_TO_REAL_RATIO, 1.0]))
 	print("Training")
