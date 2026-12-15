@@ -222,3 +222,11 @@ dmypy.json
 .history
 
 # End of https://www.toptal.com/developers/gitignore/api/python,pycharm+all,visualstudiocode
+
+### Project Data & Model Artifacts ###
+data/
+*.csv
+artifacts/
+*.joblib
+*.pt
+
