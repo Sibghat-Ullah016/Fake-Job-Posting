@@ -30,9 +30,11 @@ FEATURE_COLUMNS = list(
 	)
 )
 
-URL_HASH_RE = re.compile(r"#URL_[0-9a-fA-F]{64}#")
-EMAIL_HASH_RE = re.compile(r"#EMAIL_[0-9a-fA-F]{64}#")
-PHONE_HASH_RE = re.compile(r"#PHONE_[0-9a-fA-F]{64}#")
+URL_HASH_RE = re.compile(r"#URL_[0-9a-fA-F]{64}#|https?://\S+|www\.\S+", re.IGNORECASE)
+EMAIL_HASH_RE = re.compile(r"#EMAIL_[0-9a-fA-F]{64}#|[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
+PHONE_HASH_RE = re.compile(
+	r"#PHONE_[0-9a-fA-F]{64}#|(?:(?<!\d)(?:\+\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]\d{3}[\s.-]\d{4}(?!\d))"
+)
 HTML_TAG_RE = re.compile(r"<[^>]*>")
 EMOTICON_RE = re.compile(r"(?::|;|=)(?:-)?(?:\)|\(|D|P)")
 NON_WORD_RE = re.compile(r"[\W]+")
