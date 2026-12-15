@@ -4,46 +4,89 @@ import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import FunctionTransformer, StandardScaler
+from sklearn.preprocessing import FunctionTransformer, OneHotEncoder, StandardScaler
 
-SMALL_TEXT_VECTOR_SIZE = 10
-MEDIUM_TEXT_VECTOR_SIZE = 25
-LARGE_TEXT_VECTOR_SIZE = 50
-
-TEXT_COLUMNS_CONFIG = [
-	("title", MEDIUM_TEXT_VECTOR_SIZE),
-	("location", MEDIUM_TEXT_VECTOR_SIZE),
-	("department", SMALL_TEXT_VECTOR_SIZE),
-	("company_profile", LARGE_TEXT_VECTOR_SIZE),
-	("description", LARGE_TEXT_VECTOR_SIZE),
-	("requirements", LARGE_TEXT_VECTOR_SIZE),
-	("benefits", LARGE_TEXT_VECTOR_SIZE),
-	("employment_type", SMALL_TEXT_VECTOR_SIZE),
-	("required_experience", SMALL_TEXT_VECTOR_SIZE),
-	("required_education", SMALL_TEXT_VECTOR_SIZE),
-	("industry", MEDIUM_TEXT_VECTOR_SIZE),
-	("function", MEDIUM_TEXT_VECTOR_SIZE),
+TEXT_COLUMNS = ["title", "company_profile", "description", "requirements", "benefits"]
+MISSING_FLAG_COLUMNS = ["company_profile", "requirements", "benefits", "department"]
+CATEGORICAL_COLUMNS = [
+	"employment_type",
+	"required_experience",
+	"required_education",
+	"industry",
+	"function",
 ]
-
-BINARY_COLUMNS = ["telecommuting", "has_company_logo", "has_questions"]
+LOCATION_COLUMN = "location"
 SALARY_COLUMN = "salary_range"
+BINARY_COLUMNS = ["telecommuting", "has_company_logo", "has_questions"]
 TARGET_COLUMN = "fraudulent"
-FEATURE_COLUMNS = [col for col, _ in TEXT_COLUMNS_CONFIG] + [SALARY_COLUMN] + BINARY_COLUMNS
+
+FEATURE_COLUMNS = list(
+	dict.fromkeys(
+		TEXT_COLUMNS
+		+ MISSING_FLAG_COLUMNS
+		+ CATEGORICAL_COLUMNS
+		+ [LOCATION_COLUMN, SALARY_COLUMN]
+		+ BINARY_COLUMNS
+	)
+)
+
+URL_HASH_RE = re.compile(r"#URL_[0-9a-fA-F]{64}#")
+EMAIL_HASH_RE = re.compile(r"#EMAIL_[0-9a-fA-F]{64}#")
+PHONE_HASH_RE = re.compile(r"#PHONE_[0-9a-fA-F]{64}#")
+HTML_TAG_RE = re.compile(r"<[^>]*>")
+EMOTICON_RE = re.compile(r"(?::|;|=)(?:-)?(?:\)|\(|D|P)")
+NON_WORD_RE = re.compile(r"[\W]+")
 
 
 def preprocess_text(text):
 	if not isinstance(text, str):
 		return ""
-	text = re.sub(r"<[^>]*>", "", text)
-	symbols = re.findall(r"(?::|;|=)(?:-)?(?:\)|\(|D|P)", text)
-	text = re.sub(r"[\W]+", " ", text.lower()) + " ".join(symbols).replace("-", "")
-	return text
+	text = URL_HASH_RE.sub(" tok_url ", text)
+	text = EMAIL_HASH_RE.sub(" tok_email ", text)
+	text = PHONE_HASH_RE.sub(" tok_phone ", text)
+	text = HTML_TAG_RE.sub(" ", text)
+	symbols = EMOTICON_RE.findall(text)
+	cleaned = NON_WORD_RE.sub(" ", text.lower())
+	if symbols:
+		cleaned = cleaned + " " + " ".join(symbols).replace("-", "")
+	return cleaned
 
 
-def fillna_text_1d(col):
-	if isinstance(col, pd.DataFrame):
-		col = col.iloc[:, 0]
-	return pd.Series(col).fillna("").astype(str)
+def combine_text_columns(df):
+	if isinstance(df, pd.DataFrame):
+		return df.fillna("").astype(str).agg(" ".join, axis=1)
+	arr = np.asarray(df, dtype=object)
+	return pd.Series([" ".join("" if v is None or (isinstance(v, float) and np.isnan(v)) else str(v) for v in row) for row in arr])
+
+
+def extract_missing_flags(df):
+	if not isinstance(df, pd.DataFrame):
+		df = pd.DataFrame(df)
+	out = np.zeros(df.shape, dtype=np.float32)
+	for j, col in enumerate(df.columns):
+		s = df[col]
+		is_miss = s.isna() | (s.fillna("").astype(str).str.strip() == "")
+		out[:, j] = is_miss.to_numpy(dtype=np.float32)
+	return out
+
+
+def extract_hash_flags(df):
+	joined = combine_text_columns(df)
+	has_url = joined.str.contains(URL_HASH_RE, regex=True).to_numpy(dtype=np.float32)
+	has_email = joined.str.contains(EMAIL_HASH_RE, regex=True).to_numpy(dtype=np.float32)
+	has_phone = joined.str.contains(PHONE_HASH_RE, regex=True).to_numpy(dtype=np.float32)
+	return np.column_stack([has_url, has_email, has_phone]).astype(np.float32)
+
+
+def prepare_categoricals(df):
+	if not isinstance(df, pd.DataFrame):
+		df = pd.DataFrame(df, columns=CATEGORICAL_COLUMNS + [LOCATION_COLUMN])
+	out = pd.DataFrame(index=df.index)
+	for col in CATEGORICAL_COLUMNS:
+		out[col] = df[col].fillna("MISSING").astype(str).str.strip().replace("", "MISSING")
+	country = df[LOCATION_COLUMN].fillna("").astype(str).str.split(",").str[0].str.strip()
+	out["country"] = country.replace("", "MISSING")
+	return out
 
 
 def parse_salary_range(col):
@@ -97,28 +140,43 @@ def to_float32_dense(X):
 
 
 def build_preprocessor():
-	transformers = []
-	for col_name, max_feats in TEXT_COLUMNS_CONFIG:
-		text_pipe = Pipeline([
-			("fillna", FunctionTransformer(fillna_text_1d, validate=False)),
-			("tfidf", TfidfVectorizer(max_features=max_feats, preprocessor=preprocess_text)),
-		])
-		transformers.append((f"tfidf_{col_name}", text_pipe, col_name))
+	text_pipe = Pipeline([
+		("combine", FunctionTransformer(combine_text_columns, validate=False)),
+		(
+			"tfidf",
+			TfidfVectorizer(
+				stop_words="english",
+				sublinear_tf=True,
+				ngram_range=(1, 2),
+				max_features=3000,
+				preprocessor=preprocess_text,
+			),
+		),
+	])
+
+	cat_pipe = Pipeline([
+		("prep", FunctionTransformer(prepare_categoricals, validate=False)),
+		("ohe", OneHotEncoder(handle_unknown="ignore", min_frequency=10, sparse_output=False)),
+	])
 
 	salary_pipe = Pipeline([
 		("parse", FunctionTransformer(parse_salary_range, validate=False)),
 		("scale", StandardScaler()),
 	])
-	transformers.append(("salary", salary_pipe, [SALARY_COLUMN]))
-
-	binary_pipe = FunctionTransformer(parse_binary_flags, validate=False)
-	transformers.append(("binary", binary_pipe, BINARY_COLUMNS))
 
 	col_transformer = ColumnTransformer(
-		transformers=transformers,
+		transformers=[
+			("text_tfidf", text_pipe, TEXT_COLUMNS),
+			("categoricals", cat_pipe, CATEGORICAL_COLUMNS + [LOCATION_COLUMN]),
+			("missing_flags", FunctionTransformer(extract_missing_flags, validate=False), MISSING_FLAG_COLUMNS),
+			("hash_flags", FunctionTransformer(extract_hash_flags, validate=False), TEXT_COLUMNS),
+			("salary", salary_pipe, [SALARY_COLUMN]),
+			("binary", FunctionTransformer(parse_binary_flags, validate=False), BINARY_COLUMNS),
+		],
 		remainder="drop",
 		sparse_threshold=0.0,
 	)
+
 	return Pipeline([
 		("columns", col_transformer),
 		("to_float32", FunctionTransformer(to_float32_dense, validate=False)),

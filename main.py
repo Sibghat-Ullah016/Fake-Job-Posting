@@ -1,8 +1,10 @@
 import argparse
+import math
 import random
 import numpy as np
 import torch
 from pycm import ConfusionMatrix
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
 	average_precision_score,
 	f1_score,
@@ -44,7 +46,8 @@ class DynamicNetBinaryClassifier(NeuralNetBinaryClassifier):
 		y_arr = np.asarray(y, dtype=np.float32).ravel()
 		n_pos = float((y_arr == 1.0).sum())
 		n_neg = float((y_arr == 0.0).sum())
-		pos_weight = torch.tensor([n_neg / max(n_pos, 1.0)], dtype=torch.float32)
+		pos_weight = torch.tensor([math.sqrt(n_neg / max(n_pos, 1.0))], dtype=torch.float32)
+		print(f"  [Fold fit] n_samples={X_arr.shape[0]}, n_features={X_arr.shape[1]}, pos_weight={pos_weight.item():.2f}")
 		self.set_params(
 			module__input_size=X_arr.shape[1],
 			criterion__pos_weight=pos_weight,
@@ -85,6 +88,13 @@ def build_pipeline(device, seed=SEED):
 	])
 
 
+def build_benchmark_pipeline(seed=SEED):
+	return Pipeline([
+		("preprocess", build_preprocessor()),
+		("clf", LogisticRegression(class_weight="balanced", max_iter=1000, random_state=seed)),
+	])
+
+
 def find_best_f1_threshold(y_true, probs):
 	precisions, recalls, thresholds = precision_recall_curve(y_true, probs)
 	if len(thresholds) == 0:
@@ -94,20 +104,22 @@ def find_best_f1_threshold(y_true, probs):
 	return float(thresholds[best_idx])
 
 
-def report_threshold_metrics(label, y_true, probs, threshold):
+def report_threshold_metrics(label, y_true, probs, threshold, show_cm=True):
 	preds = (probs >= threshold).astype(int)
 	prec = precision_score(y_true, preds, zero_division=0)
 	rec = recall_score(y_true, preds, zero_division=0)
 	f1 = f1_score(y_true, preds, zero_division=0)
 	print(f"\n=== {label} (threshold={threshold:.4f}) ===")
 	print(f"Fraud Precision: {prec:.4f} | Fraud Recall: {rec:.4f} | Fraud F1: {f1:.4f}")
-	cm = ConfusionMatrix(y_true.tolist(), preds.tolist())
-	print(cm.table)
+	if show_cm:
+		cm = ConfusionMatrix(y_true.tolist(), preds.tolist())
+		print(cm.table)
 
 
 def parse_args():
 	parser = argparse.ArgumentParser(description="Fake Job Posting Detection (Stratified 5-Fold CV)")
 	parser.add_argument("--data", default=CSV_FILENAME, help="Path to dataset CSV file")
+	parser.add_argument("--benchmark", action="store_true", help="Also run LogisticRegression 5-fold baseline")
 	return parser.parse_args()
 
 
@@ -123,7 +135,7 @@ if __name__ == "__main__":
 	pipeline = build_pipeline(device=device, seed=SEED)
 	cv = StratifiedKFold(n_splits=KFOLD_PARTITIONS_COUNT, shuffle=True, random_state=SEED)
 
-	print("Running leakage-free Stratified 5-Fold CV...")
+	print("\nRunning PyTorch MLP leakage-free Stratified 5-Fold CV...")
 	oof_proba = cross_val_predict(
 		pipeline,
 		X_df,
@@ -137,9 +149,29 @@ if __name__ == "__main__":
 
 	roc_auc = roc_auc_score(y, fraud_probs)
 	pr_auc = average_precision_score(y, fraud_probs)
-	print(f"\nOOF ROC-AUC: {roc_auc:.4f} | OOF PR-AUC (Average Precision): {pr_auc:.4f}")
+	print(f"\n[PyTorch MLP] OOF ROC-AUC: {roc_auc:.4f} | OOF PR-AUC (Average Precision): {pr_auc:.4f}")
 
-	report_threshold_metrics("Default Threshold", y, fraud_probs, threshold=0.50)
+	report_threshold_metrics("PyTorch MLP - Default Threshold", y, fraud_probs, threshold=0.50)
 
 	best_thresh = find_best_f1_threshold(y, fraud_probs)
-	report_threshold_metrics("OOF-Tuned Best-F1 Threshold", y, fraud_probs, threshold=best_thresh)
+	report_threshold_metrics("PyTorch MLP - OOF-Tuned Best-F1 Threshold", y, fraud_probs, threshold=best_thresh)
+
+	if args.benchmark:
+		print("\nRunning LogisticRegression baseline on exact same Stratified 5-Fold CV...")
+		bench_pipe = build_benchmark_pipeline(seed=SEED)
+		bench_proba = cross_val_predict(
+			bench_pipe,
+			X_df,
+			y,
+			cv=cv,
+			method="predict_proba",
+			n_jobs=TRAINING_PARALLEL_JOBS_COUNT,
+			verbose=1,
+		)[:, 1]
+		print(
+			f"\n[LogisticRegression] OOF ROC-AUC: {roc_auc_score(y, bench_proba):.4f} | "
+			f"OOF PR-AUC: {average_precision_score(y, bench_proba):.4f}"
+		)
+		report_threshold_metrics("LogReg - Default Threshold", y, bench_proba, threshold=0.50, show_cm=False)
+		bench_best = find_best_f1_threshold(y, bench_proba)
+		report_threshold_metrics("LogReg - OOF-Tuned Best-F1 Threshold", y, bench_proba, threshold=bench_best, show_cm=False)
