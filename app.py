@@ -4,9 +4,38 @@ import joblib
 import pandas as pd
 import streamlit as st
 
-from job_posting import EMAIL_HASH_RE, FEATURE_COLUMNS, PHONE_HASH_RE, TEXT_COLUMNS, URL_HASH_RE
+from job_posting import (
+	CATEGORICAL_COLUMNS,
+	EMAIL_HASH_RE,
+	FEATURE_COLUMNS,
+	PHONE_HASH_RE,
+	TEXT_COLUMNS,
+	URL_HASH_RE,
+)
 
 MODEL_PATH = os.path.join("artifacts", "model.joblib")
+
+COUNTRY_ALIASES = {
+	"united states": "US",
+	"united states of america": "US",
+	"usa": "US",
+	"u.s.": "US",
+	"u.s.a.": "US",
+	"united kingdom": "GB",
+	"uk": "GB",
+	"great britain": "GB",
+	"england": "GB",
+	"pakistan": "PK",
+	"canada": "CA",
+	"india": "IN",
+	"germany": "DE",
+	"australia": "AU",
+	"france": "FR",
+	"netherlands": "NL",
+	"singapore": "SG",
+	"united arab emirates": "AE",
+	"uae": "AE",
+}
 
 REAL_SAMPLE = {
 	"title": "Senior Backend Python Engineer",
@@ -57,7 +86,7 @@ FAKE_SAMPLE = {
 	"employment_type": "Part-time",
 	"required_experience": "Entry level",
 	"required_education": "Unspecified",
-	"industry": "",
+	"industry": "Financial Services",
 	"function": "Administrative",
 	"telecommuting": True,
 	"has_company_logo": False,
@@ -79,17 +108,66 @@ OFF_PLATFORM_CHAT_RE = re.compile(
 	r"\b(?:telegram|whatsapp|signal\s+app)\b|@[a-z0-9_]*hr[a-z0-9_]*",
 	re.IGNORECASE,
 )
+SALARY_TOKEN_RE = re.compile(r"^\s*[$€£]?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*([kK])?\s*$")
+
+
+def _extract_categories_fallback(pipeline):
+	col_transformer = pipeline.named_steps["preprocess"].named_steps["columns"]
+	ohe = col_transformer.named_transformers_["categoricals"].named_steps["ohe"]
+	return {
+		col: sorted(str(c) for c in cats if str(c) != "MISSING")
+		for col, cats in zip(CATEGORICAL_COLUMNS, ohe.categories_)
+	}
 
 
 @st.cache_resource
-def load_artifact(path=MODEL_PATH):
-	return joblib.load(path)
+def load_artifact(path, mtime):
+	_ = mtime  # Forces cache invalidation whenever artifacts/model.joblib is rebuilt
+	artifact = joblib.load(path)
+	if not artifact.get("categories"):
+		artifact["categories"] = _extract_categories_fallback(artifact["pipeline"])
+	return artifact
+
+
+def normalize_location_input(raw_location):
+	if not isinstance(raw_location, str) or not raw_location.strip():
+		return ""
+	parts = [p.strip() for p in raw_location.split(",")]
+	first_lower = parts[0].lower()
+	if first_lower in COUNTRY_ALIASES:
+		parts[0] = COUNTRY_ALIASES[first_lower]
+	return ", ".join(parts)
+
+
+def _parse_single_salary_amount(token):
+	m = SALARY_TOKEN_RE.match(token)
+	if not m:
+		return None
+	num = float(m.group(1).replace(",", ""))
+	if m.group(2):
+		num *= 1000.0
+	return int(round(max(num, 0.0)))
+
+
+def normalize_salary_input(raw_salary):
+	if not isinstance(raw_salary, str) or not raw_salary.strip():
+		return ""
+	cleaned = raw_salary.strip().replace("–", "-").replace("—", "-")
+	parts = cleaned.split("-")
+	if len(parts) != 2:
+		return cleaned
+	low = _parse_single_salary_amount(parts[0])
+	high = _parse_single_salary_amount(parts[1])
+	if low is None or high is None:
+		return cleaned
+	return f"{low}-{high}"
 
 
 def set_form_values(sample_dict, categories=None):
 	categories = categories or {}
+	closed_fields = {"employment_type", "required_experience", "required_education"}
 	for key, val in sample_dict.items():
-		if key in categories and val not in ("", *categories[key]):
+		if key in closed_fields and key in categories and val not in ("", *categories[key]):
 			val = ""
 		st.session_state[f"inp_{key}"] = val
 
@@ -151,9 +229,12 @@ def compute_final_verdict(ml_prob, threshold, guardrail_triggered):
 
 
 def predict_with_guardrail(pipeline, row_data, threshold):
-	row_df = pd.DataFrame([row_data])[FEATURE_COLUMNS]
+	normalized = dict(row_data)
+	normalized["location"] = normalize_location_input(normalized.get("location", ""))
+	normalized["salary_range"] = normalize_salary_input(normalized.get("salary_range", ""))
+	row_df = pd.DataFrame([normalized])[FEATURE_COLUMNS]
 	ml_prob = float(pipeline.predict_proba(row_df)[0, 1])
-	guardrail_triggered = evaluate_policy_guardrail(row_data)
+	guardrail_triggered = evaluate_policy_guardrail(normalized)
 	final_result = compute_final_verdict(ml_prob, threshold, guardrail_triggered)
 	return ml_prob, guardrail_triggered, final_result
 
@@ -193,13 +274,13 @@ def main():
 		st.error(f"Saved model not found at `{MODEL_PATH}`. Run `python train_and_save.py` first.")
 		st.stop()
 
-	artifact = load_artifact(MODEL_PATH)
+	artifact = load_artifact(MODEL_PATH, os.path.getmtime(MODEL_PATH))
 	pipeline = artifact["pipeline"]
 	default_threshold = float(artifact.get("threshold", 0.7565))
 	metrics = artifact.get("metrics", {})
 	row_cv = metrics.get("row_cv", metrics)
 	group_cv = metrics.get("group_cv", {})
-	categories = artifact.get("categories", {})
+	categories = artifact["categories"]
 
 	with st.sidebar:
 		st.header("Verified 17,880-Row CV Metrics")
@@ -261,15 +342,20 @@ def main():
 			title = st.text_input("Title", key="inp_title")
 			employment_type = st.selectbox(
 				"Employment Type",
-				options=[""] + categories.get("employment_type", []),
+				options=[""] + categories["employment_type"],
 				format_func=fmt_opt,
 				key="inp_employment_type",
 			)
 		with c2:
-			location = st.text_input("Location (e.g. US, CA, SF)", key="inp_location")
+			location = st.text_input(
+				"Location",
+				placeholder="US, CA, San Francisco or GB, LND, London",
+				help="Use ISO country prefix (e.g. US, GB, PK, CA, IN). Full names like 'United States' or 'Pakistan' are auto-normalized.",
+				key="inp_location",
+			)
 			required_experience = st.selectbox(
 				"Required Experience",
-				options=[""] + categories.get("required_experience", []),
+				options=[""] + categories["required_experience"],
 				format_func=fmt_opt,
 				key="inp_required_experience",
 			)
@@ -277,25 +363,32 @@ def main():
 			department = st.text_input("Department", key="inp_department")
 			required_education = st.selectbox(
 				"Required Education",
-				options=[""] + categories.get("required_education", []),
+				options=[""] + categories["required_education"],
 				format_func=fmt_opt,
 				key="inp_required_education",
 			)
 		with c4:
-			salary_range = st.text_input("Salary Range (e.g. 60000-80000)", key="inp_salary_range")
+			salary_range = st.text_input(
+				"Salary Range",
+				placeholder="60000-80000, $130,000 - $165,000, or 130k-165k",
+				help="Formats like '$130,000 - $165,000' or '130k-165k' are automatically normalized.",
+				key="inp_salary_range",
+			)
 			industry = st.selectbox(
-				"Industry",
-				options=[""] + categories.get("industry", []),
+				"Industry (select or type custom)",
+				options=[""] + categories["industry"],
 				format_func=fmt_opt,
+				accept_new_options=True,
 				key="inp_industry",
 			)
 
 		c5, c6, c7, c8 = st.columns(4)
 		with c5:
 			function = st.selectbox(
-				"Function",
-				options=[""] + categories.get("function", []),
+				"Function (select or type custom)",
+				options=[""] + categories["function"],
 				format_func=fmt_opt,
+				accept_new_options=True,
 				key="inp_function",
 			)
 		with c6:
@@ -304,6 +397,11 @@ def main():
 			has_company_logo = st.checkbox("Has Company Logo", key="inp_has_company_logo")
 		with c8:
 			has_questions = st.checkbox("Has Screening Questions", key="inp_has_questions")
+
+		st.caption(
+			"Trained EMSCAD categories in Industry & Function map directly to the OneHotEncoder; "
+			"custom typed values are safely handled as unseen/other."
+		)
 
 		company_profile = st.text_area("Company Profile", height=90, key="inp_company_profile")
 		description = st.text_area("Job Description", height=110, key="inp_description")
@@ -322,11 +420,11 @@ def main():
 			"description": description,
 			"requirements": requirements,
 			"benefits": benefits,
-			"employment_type": employment_type,
-			"required_experience": required_experience,
-			"required_education": required_education,
-			"industry": industry,
-			"function": function,
+			"employment_type": employment_type or "",
+			"required_experience": required_experience or "",
+			"required_education": required_education or "",
+			"industry": industry or "",
+			"function": function or "",
 			"telecommuting": "1" if telecommuting else "0",
 			"has_company_logo": "1" if has_company_logo else "0",
 			"has_questions": "1" if has_questions else "0",
