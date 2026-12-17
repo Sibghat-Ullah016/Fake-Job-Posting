@@ -83,5 +83,13 @@ python train_and_save.py --data data\raw\fake_job_postings.csv --out artifacts/m
 
 ---
 
-## Team
-Built by **Sibghat Ullah** (BSIT, University of Sargodha).
+## Attribution & License
+
+This system was independently audited, re-engineered, and deployed by **Sibghat Ullah**. The initial baseline prototype was adapted from the open-source [Erfaniaa/fake-job-posting-detection](https://github.com/Erfaniaa/fake-job-posting-detection) repository (`GPL-3.0`), then rebuilt from the ground up to eliminate pre-split TF-IDF data leakage, resolve salary-scaling defects, conduct a 6-issue generalization and calibration audit, add an independent Layer-2 Modern Scam Policy Guardrail, and ship as a cloud-deployed Streamlit application.
+
+In compliance with the upstream open-source license, this repository is distributed under the **GNU General Public License v3.0 (`GPL-3.0`)** — see the [`LICENSE`](LICENSE) file for full details.
+
+---
+
+## Member
+Re-built by **Sibghat Ullah** (BSIT, University of Sargodha).
