@@ -1,8 +1,10 @@
-torch
-skorch
-pandas
-scikit-learn
-pycm
-numpy
-joblib
-streamlit
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.15.0+cpu
+scikit-learn==1.10.0
+skorch==1.4.0
+numpy==2.5.5
+scipy==1.18.1
+joblib==1.6.0
+pandas==3.1.2
+streamlit==1.68.0
+pycm==4.6

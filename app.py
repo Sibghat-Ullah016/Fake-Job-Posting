@@ -1,5 +1,10 @@
+import hashlib
 import os
 import re
+import urllib.error
+import urllib.request
+from pathlib import Path
+
 import joblib
 import pandas as pd
 import streamlit as st
@@ -13,7 +18,11 @@ from job_posting import (
 	URL_HASH_RE,
 )
 
-MODEL_PATH = os.path.join("artifacts", "model.joblib")
+MODEL_PATH = Path("artifacts") / "model.joblib"
+MODEL_RELEASE_URL = (
+	"https://github.com/Sibghat-Ullah016/Fake-Job-Posting/releases/download/v1.0.0/model.joblib"
+)
+EXPECTED_MODEL_SHA256 = "93d8c6cfad1ca704c8389386456f0f19589941de23aa8655011e78444aa13652"
 
 COUNTRY_ALIASES = {
 	"united states": "US",
@@ -39,9 +48,9 @@ COUNTRY_ALIASES = {
 
 REAL_SAMPLE = {
 	"title": "Senior Backend Python Engineer",
-	"location": "US, CA, San Francisco",
+	"location": "United States, CA, San Francisco",
 	"department": "Engineering",
-	"salary_range": "130000-165000",
+	"salary_range": "$130,000 - $165,000",
 	"company_profile": (
 		"CloudScale Analytics is a Series B SaaS company founded in 2018 helping enterprise teams "
 		"monitor distributed data pipelines. We have 180 employees across San Francisco and Austin "
@@ -63,7 +72,7 @@ REAL_SAMPLE = {
 	"employment_type": "Full-time",
 	"required_experience": "Mid-Senior level",
 	"required_education": "Bachelor's Degree",
-	"industry": "Information Technology and Services",
+	"industry": "FinTech",
 	"function": "Engineering",
 	"telecommuting": False,
 	"has_company_logo": True,
@@ -74,14 +83,14 @@ FAKE_SAMPLE = {
 	"title": "Urgent Data Entry Clerk - Work From Home Daily Payout",
 	"location": "US, TX, Houston",
 	"department": "",
-	"salary_range": "",
+	"salary_range": "90k-140k",
 	"company_profile": "",
 	"description": (
 		"Immediate opening! Earn $500-$900 weekly working just 2 hours a day from home. No experience "
-		"needed, start today! Contact our HR hiring manager directly at hr.fastpay2026@gmail.com "
-		"or call +1-555-019-8372 for instant onboarding."
+		"needed, start today! Contact our HR hiring manager directly at hr.fastpay2026@gmail.com, "
+		"visit https://fast-remote-hire.biz, or call +1-555-019-8372 for instant onboarding."
 	),
-	"requirements": "Must have a smartphone or laptop and an active bank account for direct wire transfers.",
+	"requirements": "Must have a smartphone or laptop and share your bank details for direct payroll setup.",
 	"benefits": "",
 	"employment_type": "Part-time",
 	"required_experience": "Entry level",
@@ -91,6 +100,34 @@ FAKE_SAMPLE = {
 	"telecommuting": True,
 	"has_company_logo": False,
 	"has_questions": False,
+}
+
+AI_SCAM_SAMPLE = {
+	"title": "Remote AI Operations & Digital Settlement Coordinator",
+	"location": "US, NY, New York",
+	"department": "Operations",
+	"salary_range": "$85,000 - $110,000",
+	"company_profile": (
+		"Apex Global Digital Solutions is an established enterprise technology consultancy founded in 2018 "
+		"in New York, delivering automated treasury workflows, cloud operations, and compliance analytics "
+		"for over 200 institutional partners worldwide."
+	),
+	"description": (
+		"We are hiring a remote coordinator to reconcile daily digital settlement batches and coordinate "
+		"partner payouts via our internal portal. Onboarding is conducted directly on Telegram with our "
+		"lead recruiter @apex_hr_desk. New hires complete a refundable $150 verification transfer in USDT "
+		"prior to receiving encrypted workstation credentials."
+	),
+	"requirements": "Strong attention to detail, reliable internet connection, and Telegram installed for onboarding.",
+	"benefits": "Flexible remote schedule, weekly performance bonuses, and paid training.",
+	"employment_type": "Full-time",
+	"required_experience": "Associate",
+	"required_education": "Bachelor's Degree",
+	"industry": "Information Technology and Services",
+	"function": "Operations",
+	"telecommuting": True,
+	"has_company_logo": True,
+	"has_questions": True,
 }
 
 UPFRONT_PAYMENT_RE = re.compile(
@@ -111,6 +148,74 @@ OFF_PLATFORM_CHAT_RE = re.compile(
 SALARY_TOKEN_RE = re.compile(r"^\s*[$€£]?\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*([kK])?\s*$")
 
 
+def compute_sha256(file_path):
+	path = Path(file_path)
+	hasher = hashlib.sha256()
+	with path.open("rb") as fh:
+		for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+			hasher.update(chunk)
+	return hasher.hexdigest()
+
+
+def verify_model_checksum(file_path, expected_sha256=EXPECTED_MODEL_SHA256):
+	actual = compute_sha256(file_path)
+	return actual.lower() == expected_sha256.lower(), actual
+
+
+def resolve_model_url():
+	env_url = os.environ.get("MODEL_URL", "").strip()
+	if env_url:
+		return env_url
+	try:
+		secret_url = str(st.secrets.get("MODEL_URL", "")).strip()
+		if secret_url:
+			return secret_url
+	except Exception:
+		pass
+	return MODEL_RELEASE_URL
+
+
+def ensure_model_artifact(model_path=MODEL_PATH, expected_sha256=EXPECTED_MODEL_SHA256):
+	target = Path(model_path)
+	if target.exists():
+		return target
+
+	target.parent.mkdir(parents=True, exist_ok=True)
+	tmp_path = target.with_suffix(target.suffix + ".tmp")
+	download_url = resolve_model_url()
+	request = urllib.request.Request(
+		download_url,
+		headers={"User-Agent": "FakeJobPostingDetector/1.0"},
+	)
+
+	try:
+		with urllib.request.urlopen(request, timeout=60) as resp, tmp_path.open("wb") as out_fh:
+			while True:
+				chunk = resp.read(1024 * 1024)
+				if not chunk:
+					break
+				out_fh.write(chunk)
+
+		ok, actual_sha = verify_model_checksum(tmp_path, expected_sha256)
+		if not ok:
+			tmp_path.unlink(missing_ok=True)
+			raise RuntimeError(
+				f"Model integrity check failed (SHA-256 mismatch). "
+				f"Expected {expected_sha256[:12]}..., got {actual_sha[:12]}...."
+			)
+
+		os.replace(tmp_path, target)
+		return target
+	except urllib.error.URLError as exc:
+		tmp_path.unlink(missing_ok=True)
+		raise RuntimeError(
+			f"Could not download model artifact from {download_url}: {exc}"
+		) from exc
+	except Exception:
+		tmp_path.unlink(missing_ok=True)
+		raise
+
+
 def _extract_categories_fallback(pipeline):
 	col_transformer = pipeline.named_steps["preprocess"].named_steps["columns"]
 	ohe = col_transformer.named_transformers_["categoricals"].named_steps["ohe"]
@@ -121,9 +226,9 @@ def _extract_categories_fallback(pipeline):
 
 
 @st.cache_resource
-def load_artifact(path, mtime):
+def load_artifact(path_str, mtime):
 	_ = mtime  # Forces cache invalidation whenever artifacts/model.joblib is rebuilt
-	artifact = joblib.load(path)
+	artifact = joblib.load(Path(path_str))
 	if not artifact.get("categories"):
 		artifact["categories"] = _extract_categories_fallback(artifact["pipeline"])
 	return artifact
@@ -163,13 +268,15 @@ def normalize_salary_input(raw_salary):
 	return f"{low}-{high}"
 
 
-def set_form_values(sample_dict, categories=None):
+def set_form_values(sample_dict, categories=None, preset_label=None):
 	categories = categories or {}
 	closed_fields = {"employment_type", "required_experience", "required_education"}
 	for key, val in sample_dict.items():
 		if key in closed_fields and key in categories and val not in ("", *categories[key]):
 			val = ""
 		st.session_state[f"inp_{key}"] = val
+	if preset_label is not None:
+		st.session_state["active_preset_label"] = preset_label
 
 
 def evaluate_policy_guardrail(row):
@@ -267,14 +374,21 @@ def main():
 	st.title("🛡️ Fake Job Posting Detector (2-Layer Hybrid System)")
 	st.caption(
 		"Layer 1: Leakage-Free PyTorch MLP (TF-IDF + Domain Signals) | "
-		"Layer 2: Transparent Modern Scam Policy Guardrail | Group: Sibghat Ullah, Khalil, Husnain"
+		"Layer 2: Transparent Modern Scam Policy Guardrail | By : Sibghat Ullah"
 	)
 
-	if not os.path.exists(MODEL_PATH):
-		st.error(f"Saved model not found at `{MODEL_PATH}`. Run `python train_and_save.py` first.")
-		st.stop()
+	if not MODEL_PATH.exists():
+		try:
+			with st.spinner("Downloading trained model artifact (5.27 MB)..."):
+				ensure_model_artifact(MODEL_PATH, EXPECTED_MODEL_SHA256)
+		except Exception as exc:
+			st.error(
+				f"Unable to load model artifact at `{MODEL_PATH}`: {exc}\n\n"
+				"For local runs, run `python train_and_save.py` or verify the GitHub Release URL."
+			)
+			st.stop()
 
-	artifact = load_artifact(MODEL_PATH, os.path.getmtime(MODEL_PATH))
+	artifact = load_artifact(str(MODEL_PATH), MODEL_PATH.stat().st_mtime)
 	pipeline = artifact["pipeline"]
 	default_threshold = float(artifact.get("threshold", 0.7565))
 	metrics = artifact.get("metrics", {})
@@ -314,24 +428,34 @@ def main():
 		)
 
 	if "inp_title" not in st.session_state:
-		set_form_values(REAL_SAMPLE, categories)
+		set_form_values(REAL_SAMPLE, categories, preset_label="Legitimate Backend Role")
 
-	st.subheader("Quick Demo Samples")
-	col_btn1, col_btn2, _ = st.columns([1.2, 1.2, 2.6])
-	with col_btn1:
+	st.subheader("Try Instant Live Examples (1-Click)")
+	col_p1, col_p2, col_p3 = st.columns(3)
+	with col_p1:
 		st.button(
-			"Load Realistic Legitimate Job",
+			"Legitimate Backend Role",
 			on_click=set_form_values,
-			args=(REAL_SAMPLE, categories),
+			args=(REAL_SAMPLE, categories, "Legitimate Backend Role"),
 			use_container_width=True,
 		)
-	with col_btn2:
+		st.caption("Modern `FinTech` engineer + `$130k–$165k` salary + profile & logo -> low Layer 1 ML risk (Legitimate).")
+	with col_p2:
 		st.button(
-			"Load Classic Fake Scam Job",
+			"Classic Urgent Scam",
 			on_click=set_form_values,
-			args=(FAKE_SAMPLE, categories),
+			args=(FAKE_SAMPLE, categories, "Classic Urgent Scam"),
 			use_container_width=True,
 		)
+		st.caption("`90k-140k` salary + live email/URL/phone + missing profile & logo -> high Layer 1 ML catch (Fake).")
+	with col_p3:
+		st.button(
+			"AI Telegram/USDT Scam",
+			on_click=set_form_values,
+			args=(AI_SCAM_SAMPLE, categories, "AI Telegram/USDT Scam"),
+			use_container_width=True,
+		)
+		st.caption("Fake profile & logo + Telegram/USDT/$150 transfer -> low Layer 1 OOV -> Layer 2 Policy Override.")
 
 	fmt_opt = lambda x: "Not Specified" if x == "" else x
 
